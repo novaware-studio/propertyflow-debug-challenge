@@ -3,6 +3,60 @@ from decimal import Decimal
 from typing import Dict, Any, List
 from zoneinfo import ZoneInfo
 
+
+async def list_properties(tenant_id: str) -> List[Dict[str, Any]]:
+    """
+    Return only the properties that belong to the given tenant.
+
+    ISOLATION: The dashboard must never expose one tenant's properties to
+    another. This query is always filtered by tenant_id, and the DB-unavailable
+    fallback is likewise keyed per tenant so we can't leak the full property
+    catalogue.
+    """
+    try:
+        from app.core.database_pool import DatabasePool
+
+        db_pool = DatabasePool()
+        await db_pool.initialize()
+
+        if db_pool.session_factory:
+            async with db_pool.get_session() as session:
+                from sqlalchemy import text
+
+                query = text("""
+                    SELECT id, name, timezone
+                    FROM properties
+                    WHERE tenant_id = :tenant_id
+                    ORDER BY id
+                """)
+                result = await session.execute(query, {"tenant_id": tenant_id})
+                rows = result.fetchall()
+                return [
+                    {"id": row.id, "name": row.name, "timezone": row.timezone}
+                    for row in rows
+                ]
+        else:
+            raise Exception("Database pool not available")
+
+    except Exception as e:
+        print(f"Database error listing properties for tenant {tenant_id}: {e}")
+
+        # Tenant-scoped mock fallback (mirrors database/seed.sql). MUST be keyed
+        # by tenant so an unavailable DB can't cause the whole catalogue to leak.
+        mock_properties = {
+            "tenant-a": [
+                {"id": "prop-001", "name": "Beach House Alpha", "timezone": "Europe/Paris"},
+                {"id": "prop-002", "name": "City Apartment Downtown", "timezone": "Europe/Paris"},
+                {"id": "prop-003", "name": "Country Villa Estate", "timezone": "Europe/Paris"},
+            ],
+            "tenant-b": [
+                {"id": "prop-001", "name": "Mountain Lodge Beta", "timezone": "America/New_York"},
+                {"id": "prop-004", "name": "Lakeside Cottage", "timezone": "America/New_York"},
+                {"id": "prop-005", "name": "Urban Loft Modern", "timezone": "America/New_York"},
+            ],
+        }
+        return mock_properties.get(tenant_id, [])
+
 async def calculate_monthly_revenue(
     property_id: str,
     month: int,
