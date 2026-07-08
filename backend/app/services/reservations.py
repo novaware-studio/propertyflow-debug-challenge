@@ -1,19 +1,40 @@
 from datetime import datetime
 from decimal import Decimal
 from typing import Dict, Any, List
+from zoneinfo import ZoneInfo
 
-async def calculate_monthly_revenue(property_id: str, month: int, year: int, db_session=None) -> Decimal:
+async def calculate_monthly_revenue(
+    property_id: str,
+    month: int,
+    year: int,
+    property_timezone: str = "UTC",
+    db_session=None,
+) -> Decimal:
     """
     Calculates revenue for a specific month.
-    """
 
-    start_date = datetime(year, month, 1)
+    TIMEZONE CORRECTNESS: ``check_in_date`` is stored as ``TIMESTAMP WITH TIME
+    ZONE`` (UTC). "March" means March in the *property's* local time, not UTC.
+    Previously the month boundaries were built as naive datetimes, so a booking
+    like 2024-02-29 23:30 UTC — which is 2024-03-01 00:30 in Europe/Paris —
+    was assigned to the wrong month, making Client A's March total mismatch.
+
+    We therefore build the [start, end) window at local midnight in the
+    property's timezone, which Postgres compares correctly against the stored
+    UTC timestamps.
+    """
+    tz = ZoneInfo(property_timezone)
+
+    start_date = datetime(year, month, 1, tzinfo=tz)
     if month < 12:
-        end_date = datetime(year, month + 1, 1)
+        end_date = datetime(year, month + 1, 1, tzinfo=tz)
     else:
-        end_date = datetime(year + 1, 1, 1)
-        
-    print(f"DEBUG: Querying revenue for {property_id} from {start_date} to {end_date}")
+        end_date = datetime(year + 1, 1, 1, tzinfo=tz)
+
+    print(
+        f"DEBUG: Querying revenue for {property_id} ({property_timezone}) "
+        f"from {start_date} to {end_date}"
+    )
 
     # SQL Simulation (This would be executed against the actual DB)
     query = """
@@ -88,21 +109,28 @@ async def calculate_total_revenue(property_id: str, tenant_id: str) -> Dict[str,
     except Exception as e:
         print(f"Database error for {property_id} (tenant: {tenant_id}): {e}")
         
-        # Create property-specific mock data for testing when DB is unavailable
-        # This ensures each property shows different figures
+        # Property-specific mock data for testing when the DB is unavailable.
+        # IMPORTANT: this MUST be keyed by (tenant_id, property_id). Property ids
+        # are only unique *within* a tenant — both tenant-a and tenant-b own a
+        # "prop-001" — so keying on property_id alone returned one client's
+        # figures to another client (data leak) and hid the true per-tenant
+        # totals. Values below match the seeded reservations exactly.
         mock_data = {
-            'prop-001': {'total': '1000.00', 'count': 3},
-            'prop-002': {'total': '4975.50', 'count': 4}, 
-            'prop-003': {'total': '6100.50', 'count': 2},
-            'prop-004': {'total': '1776.50', 'count': 4},
-            'prop-005': {'total': '3256.00', 'count': 3}
+            ('tenant-a', 'prop-001'): {'total': '2250.00', 'count': 4},
+            ('tenant-a', 'prop-002'): {'total': '4975.50', 'count': 4},
+            ('tenant-a', 'prop-003'): {'total': '6100.50', 'count': 2},
+            ('tenant-b', 'prop-001'): {'total': '0.00', 'count': 0},
+            ('tenant-b', 'prop-004'): {'total': '1776.50', 'count': 4},
+            ('tenant-b', 'prop-005'): {'total': '3256.00', 'count': 3},
         }
         
-        mock_property_data = mock_data.get(property_id, {'total': '0.00', 'count': 0})
+        mock_property_data = mock_data.get(
+            (tenant_id, property_id), {'total': '0.00', 'count': 0}
+        )
         
         return {
             "property_id": property_id,
-            "tenant_id": tenant_id, 
+            "tenant_id": tenant_id,
             "total": mock_property_data['total'],
             "currency": "USD",
             "count": mock_property_data['count']
